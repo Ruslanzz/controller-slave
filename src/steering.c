@@ -19,6 +19,7 @@
 #include "steering.h"
 #include "config.h"
 #include "bsp.h"
+#include "thermal.h"
 
 struct coil_status coil = {0, 0};
 
@@ -62,6 +63,34 @@ uint32_t Steering_CalcPeriod(uint8_t value)
 {
   uint32_t percentage = 100 - value;
   return (uint32_t)((PWM_PERIOD / 100) * percentage);
+}
+
+/* --------------------------------------------------------------------------
+ * Тепловое ограничение тока УДЕРЖАНИЯ.
+ *
+ * Применяется в момент записи значения сравнения, а не при пересчёте команды:
+ * так ограничение действует непрерывно и не зависит от того, когда с шины
+ * пришла очередная интенсивность борта.
+ *
+ * Значение сравнения обратно интенсивности (PWM_PERIOD — выключено, 0 —
+ * полный ток), поэтому «зажать» здесь означает НЕ ОПУСКАТЬ сравнение ниже
+ * уровня, соответствующего COIL_THERMAL_LIMIT_PCT. Выключенное состояние
+ * (PWM_PERIOD) ограничение не трогает — оно и так холодное.
+ *
+ * Фаза рывка проходит мимо этой функции намеренно (см. config.h): рывок
+ * длится единицы миллисекунд и плату не греет, а без него муфта не входит
+ * в зацепление.
+ * -------------------------------------------------------------------------- */
+static uint32_t Steering_HoldCompare(int period)
+{
+  uint32_t compare = (uint32_t)period;
+
+  if (!Thermal_Limit()) {
+    return compare;
+  }
+
+  uint32_t floor_cmp = Steering_CalcPeriod(COIL_THERMAL_LIMIT_PCT);
+  return (compare < floor_cmp) ? floor_cmp : compare;
 }
 
 /* --------------------------------------------------------------------------
@@ -186,7 +215,7 @@ static void Steering_UpdateLeft(void)
       HAL_TIM_OC_Start_IT(&htim1, TIM_CHANNEL_1);
     }
     if (period_left < PWM_PERIOD) {
-      __HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_1, period_left);
+      __HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_1, Steering_HoldCompare(period_left));
     }
   }
 }
@@ -218,7 +247,7 @@ static void Steering_UpdateRight(void)
       HAL_TIM_OC_Start_IT(&htim1, TIM_CHANNEL_2);
     }
     if (period_right < PWM_PERIOD) {
-      __HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_3, period_right);
+      __HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_3, Steering_HoldCompare(period_right));
     }
   }
 }
@@ -378,7 +407,7 @@ void Steering_OnOcElapsed(TIM_HandleTypeDef *htim)
     __HAL_TIM_CLEAR_IT(&htim1, TIM_IT_CC1);
     if (coil.l == 1) {
       /* Конец рывка -> переход на удержание. */
-      __HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_1, period_left);
+      __HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_1, Steering_HoldCompare(period_left));
       coil.l = 0;
       HAL_TIM_OC_Stop_IT(&htim1, TIM_CHANNEL_1);
     } else if (coil.l == 2) {
@@ -390,7 +419,7 @@ void Steering_OnOcElapsed(TIM_HandleTypeDef *htim)
   if (htim->Channel == HAL_TIM_ACTIVE_CHANNEL_2) {
     __HAL_TIM_CLEAR_IT(&htim1, TIM_IT_CC2);
     if (coil.r == 1) {
-      __HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_3, period_right);
+      __HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_3, Steering_HoldCompare(period_right));
       coil.r = 0;
       HAL_TIM_OC_Stop_IT(&htim1, TIM_CHANNEL_2);
     } else if (coil.r == 2) {

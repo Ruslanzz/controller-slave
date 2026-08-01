@@ -19,6 +19,7 @@
 #include "config.h"
 #include "io.h"
 #include "steering.h"
+#include "thermal.h"
 #include "can_bus.h"
 
 /**
@@ -69,12 +70,17 @@ int main(void)
    * обычным мостом, здесь нельзя — снятый EN означает открытый ключ. */
   Steering_CalibrateCurrentSensors();
 
+  /* Тепловая защита платы по двум датчикам. Пороги отсюда — только начальные:
+   * действующие лежат в temp_trip_adc/temp_clear_adc и меняются на ходу. */
+  Thermal_Init();
+
   /* Общее реле питания. */
   IO_RelayOn(RELAY_POWER);
 
   while (1)
   {
     CanBus_CheckTimeout();          /* потеря связи -> катушки в свободный ход */
+    Thermal_Update();               /* перегрев платы -> зажать ток удержания  */
     Steering_CheckOvercurrent();    /* переток -> аварийный сброс ШИМ          */
     Steering_CheckCurrentDecay();   /* досрочное снятие дедтайма по спаду тока */
     Steering_Update();              /* профиль "рывок-удержание" катушек       */
