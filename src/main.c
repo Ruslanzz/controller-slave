@@ -34,19 +34,25 @@ int main(void)
   HAL_GPIO_WritePin(GPIOA, CAN_STB_Pin, GPIO_PIN_RESET);
   CanBus_Start();
 
-  /* Запуск ШИМ катушек и исходное состояние полумостов (катушки выключены). */
+  /* ПОРЯДОК ЗДЕСЬ ПРИНЦИПИАЛЕН, и причина — в особенности каскада
+   * (DRV_OUTPUT_STAGE.md, раздел про ловушку с EN):
+   *
+   *   1) Steering_Init выставляет значения сравнения в «закрыто» — ДО того,
+   *      как ШИМ попадёт на ноги, иначе на плечи ушли бы значения по
+   *      умолчанию, а ноль на верхнем плече означает полный ток в катушке;
+   *   2) ШИМ запускается;
+   *   3) и только теперь поднимается EN — один раз за всё время работы.
+   *
+   * Обратного порядка быть не может: EN нельзя поднимать раньше, чем на плечах
+   * окажутся рабочие значения сравнения, и нельзя снимать после — снятие EN
+   * открывает верхний P-канальный ключ ПОЛНОСТЬЮ, а записи в регистры
+   * сравнения перестают на что-либо влиять.                                  */
+  Steering_Init();
   HAL_TIM_PWM_Start(&htim4, TIM_CHANNEL_1);
   HAL_TIM_PWM_Start(&htim4, TIM_CHANNEL_2);
   HAL_TIM_PWM_Start(&htim4, TIM_CHANNEL_3);
   HAL_TIM_PWM_Start(&htim4, TIM_CHANNEL_4);
-  __HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_1, PWM_PERIOD);
-  __HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_3, PWM_PERIOD);
-  __HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_2, 0);
-  __HAL_TIM_SET_COMPARE(&htim4, TIM_CHANNEL_4, 0);
-  HAL_GPIO_WritePin(GPIOA, DRV1_EN_A_Pin, GPIO_PIN_SET);
-  HAL_GPIO_WritePin(GPIOA, DRV1_EN_B_Pin, GPIO_PIN_SET);
-  HAL_GPIO_WritePin(GPIOB, DRV2_EN_A_Pin, GPIO_PIN_SET);
-  HAL_GPIO_WritePin(GPIOB, DRV2_EN_B_Pin, GPIO_PIN_SET);
+  Steering_EnableDrivers();
   period_left  = PWM_PERIOD;
   period_right = PWM_PERIOD;
 
@@ -55,8 +61,13 @@ int main(void)
   HAL_TIM_OC_Start_IT(&htim1, TIM_CHANNEL_3);
 
   /* Запуск непрерывного измерения АЦП по DMA (8 каналов): датчики тока
-   * катушек (ACS724) и температуры. */
+   * катушек (NSM2012 на CH5/CH6) и температуры. */
   HAL_ADC_Start_DMA(&hadc1, (uint32_t *)ADS_RES_BUFFER, 8);
+
+  /* Ноль датчиков тока снимается при ПОДНЯТОМ EN и закрытых верхних плечах:
+   * тока через катушки нет. Ждать «снятия EN», как это делается на узлах с
+   * обычным мостом, здесь нельзя — снятый EN означает открытый ключ. */
+  Steering_CalibrateCurrentSensors();
 
   /* Общее реле питания. */
   IO_RelayOn(RELAY_POWER);
